@@ -9,17 +9,8 @@ from plotly import express as px
 from plotly import graph_objects as go
 
 # Set a seed for Pytorch's random functions.
-torch.manual_seed(1)
+# torch.manual_seed(1)
 torch.set_printoptions(linewidth=1000, edgeitems=15, precision=1, sci_mode=False)
-
-
-def xavier_init(model):
-    for name, param in model.named_parameters():
-        if name.endswith(".bias"):
-            param.data.fill_(0)
-        else:
-            bound = math.sqrt(6) / math.sqrt(param.shape[0] + param.shape[1])
-            param.data.uniform_(-bound, bound)
 
 
 device = "cpu"
@@ -103,8 +94,8 @@ class SimpleEstimator(pl.LightningModule):
                 padding=1,
             ),
             nn.ReLU(),
+            nn.BatchNorm1d(1),
             nn.MaxPool1d(kernel_size=3, stride=1, padding=1),
-            nn.Dropout(0.2),
             nn.Conv1d(
                 in_channels=1,
                 out_channels=1,
@@ -112,8 +103,8 @@ class SimpleEstimator(pl.LightningModule):
                 padding=1,
             ),
             nn.ReLU(),
+            nn.BatchNorm1d(1),
             nn.MaxPool1d(kernel_size=3, stride=1, padding=1),
-            nn.Dropout(0.2),
         )
         self.dense = nn.Sequential(
             nn.Linear(30, 120),
@@ -146,8 +137,10 @@ class SimpleEstimator(pl.LightningModule):
 
 
 # Instantiate the model, with loss function and constant learning rate
-model = SimpleEstimator()
-xavier_init(model)
+loss = math.inf
+while loss > 0.3:
+    model = SimpleEstimator()
+    loss = model.training_step((samples[:batch_size], targets[:batch_size]), 0)
 
 fig = go.FigureWidget(
     px.line(pd.DataFrame({"train": [0]}), range_x=[0, max_epochs], log_y=True)
@@ -173,8 +166,8 @@ loss_callback = pl.callbacks.LambdaCallback(
 )
 
 # Print the starting weights and biases. These are intialised randomly in nn.Conv1d.
-# print('Weight:', model.conv1.weight.detach())
-# print('Bias:', model.conv1.bias.detach())
+print("Weight:", model.conv1._modules["0"].weight.detach())
+print("Bias:", model.conv1._modules["0"].bias.detach())
 fig
 
 
@@ -188,8 +181,8 @@ pl.Trainer(
 
 
 # Check the final weights and biases.
-# print('Weight:', model.conv1.weight.detach())
-# print('Bias:', model.conv1.bias.detach())
+print("Weight:", model.conv1._modules["0"].weight.detach())
+print("Bias:", model.conv1._modules["0"].bias.detach())
 
 # Test the model on the validation data.
 pl.Trainer().test(model, val_dataloader)
