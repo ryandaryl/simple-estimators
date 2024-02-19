@@ -5,6 +5,7 @@ import torch
 from torch import nn
 from torch.utils.data import TensorDataset, DataLoader, random_split
 import pytorch_lightning as pl
+from pytorch_lightning.loggers import TensorBoardLogger
 from plotly import express as px
 from plotly import graph_objects as go
 
@@ -18,8 +19,8 @@ n_samples = 10000
 sample_shape = [1, 30]
 train_proportion = 0.7
 batch_size = 5
-max_epochs = 30
-data_seed = 2
+max_epochs = 15
+data_seed = 5  # 2
 
 # Calculate how much samples to use for training
 n_train_samples = round(n_samples * train_proportion)
@@ -52,7 +53,7 @@ sawtooth = (
     % 2
 ) / 2
 # Add some random noise
-# sawtooth += torch.rand([n_samples] + sample_shape) * 0.1
+sawtooth += torch.rand([n_samples] + sample_shape) * 0.05
 # Set part of each sample to the original sample values
 sawtooth[targets == 0] = samples[targets == 0]
 
@@ -93,29 +94,31 @@ class SimpleEstimator(pl.LightningModule):
                 kernel_size=3,
                 padding=1,
             ),
-            nn.ReLU(),
-            nn.BatchNorm1d(1),
+            nn.LeakyReLU(),
             nn.MaxPool1d(kernel_size=3, stride=1, padding=1),
+        )
+        self.conv2 = nn.Sequential(
             nn.Conv1d(
                 in_channels=1,
                 out_channels=1,
                 kernel_size=3,
                 padding=1,
             ),
-            nn.ReLU(),
-            nn.BatchNorm1d(1),
+            nn.LeakyReLU(),
             nn.MaxPool1d(kernel_size=3, stride=1, padding=1),
         )
         self.dense = nn.Sequential(
             nn.Linear(30, 120),
-            nn.ReLU(),
+            nn.LeakyReLU(),
+            nn.BatchNorm1d(1),
             nn.Linear(120, 2),
             nn.Softmax(dim=-1),
         )
 
-    def forward(self, x):
-        x = self.conv1(x)
-        x = self.dense(x)
+    def forward(self, input_x):
+        x = self.conv1(input_x)
+        x = self.conv2(x)
+        x = self.dense(x + input_x)
         return x
 
     def training_step(self, batch, batch_idx):
@@ -136,18 +139,25 @@ class SimpleEstimator(pl.LightningModule):
         return torch.optim.Adam(self.parameters(), lr=1e-4)
 
 
-# Instantiate the model, with loss function and constant learning rate
-loss = math.inf
-while loss > 0.3:
-    model = SimpleEstimator()
-    loss = model.training_step((samples[:batch_size], targets[:batch_size]), 0)
+def kaiming_init(model, name_substrings):
+    for name, param in model.named_parameters():
+        if not any([name_substring in name for name_substring in name_substrings]):
+            continue
+        if name.endswith(".bias"):
+            param.data.fill_(1e-6)
+        else:
+            param.data.normal_(1e-6, math.sqrt(2) / math.sqrt(param.shape[1]))
+
+
+model = SimpleEstimator()
+kaiming_init(model, ["conv1.0", "conv2.0", "dense.0", "dense.3"])
 
 fig = go.FigureWidget(
     px.line(pd.DataFrame({"train": [0]}), range_x=[0, max_epochs], log_y=True)
 )
 
 
-def update_figure(trainer, _):
+def update_figure(trainer, model):
     for line in fig.data:
         line.y = np.append(
             line.y, trainer.callback_metrics[f"{line.legendgroup}/loss"].cpu()
@@ -168,6 +178,8 @@ loss_callback = pl.callbacks.LambdaCallback(
 # Print the starting weights and biases. These are intialised randomly in nn.Conv1d.
 print("Weight:", model.conv1._modules["0"].weight.detach())
 print("Bias:", model.conv1._modules["0"].bias.detach())
+
+
 fig
 
 
@@ -177,6 +189,7 @@ pl.Trainer(
     enable_progress_bar=False,
     callbacks=[loss_callback, update_figure_callback],
     accelerator="cpu",
+    gradient_clip_val=0.5,
 ).fit(model, train_dataloader)
 
 
